@@ -1,93 +1,383 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stickers con audio</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stickers con audio 2.0</title>
 <style>
-body {
- background: #121212;
- color: white;
- font-family: Arial, sans-serif;
- text-align: center;
- padding: 20px;
-}
-input, button {
- margin: 15px 0;
- padding: 12px;
- max-width: 90%;
-}
-button {
- background: #25D366;
- border: none;
- border-radius: 10px;
- font-weight: bold;
-}
-video, img {
- width: 250px;
- max-width: 100%;
- border-radius: 15px;
-}
+*{box-sizing:border-box}
+body{background:#101114;color:#fff;font:16px system-ui;margin:auto;max-width:540px;padding:22px}
+h1{font-size:28px}
+label{display:block;margin:16px 0 6px}
+input,select,button{font:inherit;max-width:100%}
+input,select{width:100%;padding:10px;background:#24262c;color:white;border:0;border-radius:8px}
+canvas{width:100%;aspect-ratio:1;background:#222;border-radius:14px;margin-top:18px}
+button{background:#25d366;color:#092713;border:0;border-radius:10px;padding:14px;width:100%;margin-top:10px;font-weight:bold}
+button:disabled{opacity:.4}
+#status{min-height:48px;color:#ddd}
+video,audio{display:none}
 </style>
 </head>
 <body>
-<h1>Stickers con audio</h1>
+<h1>Stickers con audio 2.0</h1>
 
-<p>Selecciona una imagen o video</p>
-<input type="file" id="archivo"
-accept="image/*,video/*">
+<label>Imagen o video</label>
+<input id="media" type="file" accept="image/*,video/*">
 
-<div id="vista"></div>
+<label>Audio personalizado (opcional)</label>
+<input id="sound" type="file" accept="audio/*,video/*,.mp3,.m4a,.mp4,.mov,.wav">
 
-<p>Selecciona un audio</p>
-<input type="file" id="sonido"
-accept="audio/*">
+<button id="clear">Usar audio original</button>
 
-<button onclick="reproducir()">
-Reproducir
-</button>
+<label>Encuadre</label>
+<select id="fit">
+<option value="cover">Cuadrado recortado</option>
+<option value="contain">Completo con fondo negro</option>
+</select>
 
-<audio id="audio" controls></audio>
+<label>Duración para imágenes (segundos)</label>
+<input id="duration" type="number" min="1" max="30" value="10">
+
+<canvas id="canvas" width="512" height="512"></canvas>
+
+<video id="video" playsinline preload="auto"></video>
+<audio id="audio" preload="auto"></audio>
+
+<button id="preview">Reproducir / detener</button>
+<button id="export">Crear video</button>
+<button id="share" disabled>Compartir video</button>
+<button id="save" disabled>Guardar video</button>
+
+<p id="status" role="status">Selecciona una imagen o video.</p>
 
 <script>
-const archivo = document.getElementById("archivo");
-const sonido = document.getElementById("sonido");
-const vista = document.getElementById("vista");
-const audio = document.getElementById("audio");
+'use strict';
 
-archivo.onchange = function() {
- const f = archivo.files[0];
- if (!f) return;
- vista.innerHTML = "";
- const elemento = document.createElement(
- f.type.startsWith("video/") ? "video" : "img"
- );
- elemento.src = URL.createObjectURL(f);
- if (elemento.tagName === "VIDEO") {
- elemento.controls = true;
- elemento.loop = true;
+const $=id=>document.getElementById(id);
+const v=$('video'),a=$('audio');
+const c=$('canvas'),g=c.getContext('2d');
+
+let img=null,kind='',custom=false,ctx,dest,vg,ag;
+let urls={},ready=false,busy=false,playing=false;
+let output=null,raf=0,timer=0;
+
+function status(s){
+ $('status').textContent=s;
+}
+
+function url(key,file){
+ if(urls[key])URL.revokeObjectURL(urls[key]);
+ return urls[key]=URL.createObjectURL(file);
+}
+
+function draw(){
+ g.fillStyle='#000';
+ g.fillRect(0,0,512,512);
+ const el=kind==='video'?v:img;
+ if(!el)return;
+ const w=el.videoWidth||el.naturalWidth;
+ const h=el.videoHeight||el.naturalHeight;
+ if(!w||!h)return;
+ const s=$('fit').value==='cover'
+ ?Math.max(512/w,512/h)
+ :Math.min(512/w,512/h);
+ g.drawImage(el,(512-w*s)/2,(512-h*s)/2,w*s,h*s);
+}
+
+function tick(){
+ draw();
+ if(playing)raf=requestAnimationFrame(tick);
+}
+
+function stop(){
+ playing=false;
+ cancelAnimationFrame(raf);
+ clearTimeout(timer);
+ v.pause();
+ a.pause();
+ draw();
+}
+
+function invalidate(){
+ output=null;
+ $('share').disabled=true;
+ $('save').disabled=true;
+}
+
+function load(el,src){
+ return new Promise((resolve,reject)=>{
+ let t=setTimeout(()=>finish(new Error('Tiempo de carga agotado')),20000);
+ function finish(e){
+ clearTimeout(t);
+ el.removeEventListener('loadeddata',ok);
+ el.removeEventListener('error',bad);
+ e?reject(e):resolve();
  }
- vista.appendChild(elemento);
+ function ok(){finish()}
+ function bad(){finish(new Error('Formato no compatible'))}
+ el.addEventListener('loadeddata',ok);
+ el.addEventListener('error',bad);
+ el.src=src;
+ el.load();
+ if(el.readyState>=2)ok();
+ });
+}
+
+$('media').onchange=async()=>{
+ if(busy)return;
+ stop();
+ invalidate();
+ ready=false;
+ const f=$('media').files[0];
+ if(!f)return;
+ try{
+ status('Cargando...');
+ if(f.type.startsWith('image/')||/\.(jpg|jpeg|png|webp|heic|gif)$/i.test(f.name)){
+ kind='image';
+ img=new Image();
+ await new Promise((r,j)=>{
+ img.onload=r;
+ img.onerror=()=>j(new Error('Imagen no compatible'));
+ img.src=url('media',f);
+ });
+ }else{
+ kind='video';
+ await load(v,url('media',f));
+ }
+ ready=true;
+ draw();
+ status('Archivo listo.');
+ }catch(e){status(e.message)}
 };
 
-sonido.onchange = function() {
- if (sonido.files[0]) {
- audio.src = URL.createObjectURL(sonido.files[0]);
+$('sound').onchange=async()=>{
+ if(busy)return;
+ stop();
+ invalidate();
+ custom=false;
+ const f=$('sound').files[0];
+ if(!f)return;
+ try{
+ await load(a,url('sound',f));
+ custom=true;
+ status('Audio personalizado listo.');
+ }catch(e){status(e.message)}
+};
+
+$('clear').onclick=()=>{
+ if(busy)return;
+ stop();
+ custom=false;
+ a.removeAttribute('src');
+ a.load();
+ $('sound').value='';
+ invalidate();
+ status('Audio original seleccionado.');
+};
+
+$('fit').onchange=()=>{
+ draw();
+ invalidate();
+};
+
+$('duration').onchange=invalidate;
+
+function length(){
+ return kind==='video'
+ ?Math.min(30,v.duration)
+ :Math.max(1,Math.min(30,Number($('duration').value)||10));
+}
+
+function setup(){
+ if(!ctx){
+ const AC=window.AudioContext||window.webkitAudioContext;
+ if(!AC)throw Error('Audio web no compatible');
+ ctx=new AC();
+ dest=ctx.createMediaStreamDestination();
+ vg=ctx.createGain();
+ ag=ctx.createGain();
+ ctx.createMediaElementSource(v).connect(vg);
+ ctx.createMediaElementSource(a).connect(ag);
+ for(const n of [vg,ag]){
+ n.connect(dest);
+ n.connect(ctx.destination);
+ }
+ }
+ vg.gain.value=custom?0:1;
+ ag.gain.value=custom?1:0;
+ return ctx.resume();
+}
+
+function start(){
+ if(kind==='video'){
+ v.currentTime=0;
+ v.loop=false;
+ }
+ if(custom){
+ a.currentTime=0;
+ a.loop=true;
+ }
+ playing=true;
+ const p=[];
+ if(kind==='video')p.push(v.play());
+ if(custom)p.push(a.play());
+ tick();
+ return Promise.all(p);
+}
+
+$('preview').onclick=async()=>{
+ if(busy)return;
+ if(playing){
+ stop();
+ status('Vista previa detenida.');
+ return;
+ }
+ if(!ready){
+ status('Primero selecciona un archivo.');
+ return;
+ }
+ try{
+ const resume=setup();
+ const play=start();
+ await Promise.all([resume,play]);
+ timer=setTimeout(()=>{
+ stop();
+ status('Vista previa terminada.');
+ },length()*1000);
+ status('Reproduciendo...');
+ }catch(e){
+ stop();
+ status('No se pudo reproducir: '+e.message);
  }
 };
 
-function reproducir() {
- const video = vista.querySelector("video");
- if (video) {
- video.currentTime = 0;
- video.muted = !!audio.src;
- video.play();
- }
- if (audio.src) {
- audio.currentTime = 0;
- audio.play();
+function lock(b){
+ busy=b;
+ for(const id of ['media','sound','clear','fit','duration','preview','export']){
+ $(id).disabled=b;
  }
 }
+
+$('export').onclick=async()=>{
+ if(!ready||busy){
+ status('Primero selecciona un archivo.');
+ return;
+ }
+ stop();
+ invalidate();
+
+ if(!window.MediaRecorder||!c.captureStream){
+ status('Exportacion no compatible. Prueba Safari actualizado.');
+ return;
+ }
+
+ const types=[
+ 'video/mp4;codecs=avc1.42001f,mp4a.40.2',
+ 'video/mp4',
+ 'video/webm;codecs=vp8,opus',
+ 'video/webm'
+ ];
+
+ const mime=types.find(t=>MediaRecorder.isTypeSupported(t));
+
+ if(!mime){
+ status('No hay formato compatible.');
+ return;
+ }
+
+ let stream,rec;
+ lock(true);
+
+ try{
+ const resume=setup();
+ draw();
+ stream=c.captureStream(30);
+
+ for(const track of dest.stream.getAudioTracks()){
+ stream.addTrack(track);
+ }
+
+ rec=new MediaRecorder(stream,{
+ mimeType:mime,
+ videoBitsPerSecond:2000000
+ });
+
+ const chunks=[];
+
+ const done=new Promise((resolve,reject)=>{
+ rec.ondataavailable=e=>{
+ if(e.data.size)chunks.push(e.data);
+ };
+ rec.onstop=()=>resolve(new Blob(chunks,{
+ type:rec.mimeType||mime
+ }));
+ rec.onerror=e=>reject(e.error||Error('Error al grabar'));
+ });
+
+ done.catch(()=>{});
+ rec.start();
+
+ const play=start();
+ await Promise.all([resume,play]);
+
+ status('Creando video. Mantén abierta la página durante '+Math.ceil(length())+' segundos.');
+
+ await new Promise(r=>setTimeout(r,length()*1000));
+
+ stop();
+ if(rec.state!=='inactive')rec.stop();
+
+ const blob=await done;
+ if(!blob.size)throw Error('Archivo vacío');
+
+ const mp4=blob.type.includes('mp4');
+
+ output=new File([blob],
+ mp4?'sticker-con-audio.mp4':'sticker-con-audio.webm',
+ {type:mp4?'video/mp4':'video/webm'});
+
+ $('save').disabled=false;
+
+ $('share').disabled=!(navigator.canShare&&navigator.canShare({
+ files:[output]
+ }));
+
+ status(mp4
+ ?'Video MP4 listo para compartir.'
+ :'Video WebM listo. WhatsApp podría no admitirlo.');
+
+ }catch(e){
+ status('No se pudo exportar: '+e.message);
+ }finally{
+ stop();
+ if(rec&&rec.state!=='inactive')rec.stop();
+ if(stream)stream.getVideoTracks().forEach(t=>t.stop());
+ lock(false);
+ }
+};
+
+$('share').onclick=async()=>{
+ if(!output)return;
+ try{
+ await navigator.share({files:[output]});
+ }catch(e){
+ if(e.name!=='AbortError'){
+ status('No se pudo compartir. Usa Guardar video.');
+ }
+ }
+};
+
+$('save').onclick=()=>{
+ if(!output)return;
+ const link=document.createElement('a');
+ link.href=url('output',output);
+ link.download=output.name;
+ document.body.appendChild(link);
+ link.click();
+ link.remove();
+};
+
+draw();
 </script>
 </body>
 </html>
