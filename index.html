@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stickers con audio</title>
+<style>
+body {
+ background: #121212;
+ color: white;
+ font-family: Arial, sans-serif;
+ text-align: center;
+ padding: 20px;
+}
+input, button {
+ margin: 15px 0;
+ padding: 12px;
+ max-width: 90%;
+}
+button {
+ background: #25D366;
+ border: none;
+ border-radius: 10px;
+ font-weight: bold;
+}
+video, img {
+ width: 250px;
+ max-width: 100%;
+ border-radius: 15px;
+}
+</style>
+</head>
+<body>
+<h1>Stickers con audio</h1>
+
+<p>Selecciona una imagen o video</p>
+<input type="file" id="archivo"
+accept="image/*,video/*">
+
+<div id="vista"></div>
+
+<p>Selecciona un audio</p>
+<input type="file" id="sonido"
+accept="audio/*">
+
+<button onclick="reproducir()">
+Reproducir
+</button>
+
+<audio id="audio" controls></audio>
+
+<script>
+const archivo = document.getElementById("archivo");
+const sonido = document.getElementById("sonido");
+const vista = document.getElementById("vista");
+const audio = document.getElementById("audio");
+
+archivo.onchange = function() {
+ const f = archivo.files[0];
+ if (!f) return;
+ vista.innerHTML = "";
+ const elemento = document.createElement(
+ f.type.startsWith("video/") ? "video" : "img"
+ );
+ elemento.src = URL.createObjectURL(f);
+ if (elemento.tagName === "VIDEO") {
+ elemento.controls = true;
+ elemento.loop = true;
+ }
+ vista.appendChild(elemento);
+};
+
+sonido.onchange = function() {
+ if (sonido.files[0]) {
+ audio.src = URL.createObjectURL(sonido.files[0]);
+ }
+};
+
+function reproducir() {
+ const video = vista.querySelector("video");
+ if (video) {
+ video.currentTime = 0;
+ video.muted = !!audio.src;
+ video.play();
+ }
+ if (audio.src) {
+ audio.currentTime = 0;
+ audio.play();
+ }
+}
+</script>
+</body>
+</html>
